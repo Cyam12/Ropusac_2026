@@ -153,7 +153,7 @@ def enviar_correo(
             servidor = smtplib.SMTP_SSL(
                 host,
                 port,
-                timeout=30
+                timeout=8
             )
 
         else:
@@ -161,7 +161,7 @@ def enviar_correo(
             servidor = smtplib.SMTP(
                 host,
                 port,
-                timeout=30
+                timeout=8
             )
 
         with servidor:
@@ -192,6 +192,13 @@ def enviar_correo(
         smtplib.SMTPException,
         OSError
     ) as error:
+
+        current_app.logger.exception(
+            "ERROR EN CONEXION O ENVIO SMTP "
+            "hacia %s:%s",
+            host,
+            port
+        )
 
         raise ErrorCorreo(
             (
