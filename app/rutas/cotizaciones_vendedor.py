@@ -2,6 +2,8 @@ import json
 
 from datetime import date
 
+from time import perf_counter
+
 from decimal import (
     Decimal,
     InvalidOperation,
@@ -10,6 +12,8 @@ from decimal import (
 
 from flask import (
     Blueprint,
+    abort,
+    current_app,
     flash,
     jsonify,
     redirect,
@@ -23,6 +27,11 @@ from flask_login import current_user
 from sqlalchemy import (
     or_,
     text
+)
+
+from sqlalchemy.orm import (
+    joinedload,
+    lazyload
 )
 
 from app.extensiones import db
@@ -2512,27 +2521,80 @@ def detalle(
     id_cotizacion
 ):
 
-    actualizar_vencidas()
+    inicio_detalle = perf_counter()
 
-    cotizacion = db.get_or_404(
-        Cotizacion,
-        id_cotizacion
+    try:
+
+        actualizacion = db.session.execute(
+            text(
+                """
+                UPDATE cotizaciones
+
+                SET estado = 'VENCIDA'
+
+                WHERE id_cotizacion =
+                    :id_cotizacion
+
+                  AND fecha_vigencia < CURRENT_DATE
+
+                  AND estado IN (
+                      'EMITIDA',
+                      'ENVIADA',
+                      'APROBADA'
+                  )
+                """
+            ),
+
+            {
+                "id_cotizacion":
+                    id_cotizacion
+            }
+        )
+
+        if actualizacion.rowcount:
+            db.session.commit()
+
+    except Exception as error:
+
+        db.session.rollback()
+
+        print(
+            "ERROR ACTUALIZANDO COTIZACION VENCIDA:",
+            error
+        )
+
+    cotizacion = (
+        db.session.execute(
+            db.select(
+                Cotizacion
+            )
+            .options(
+                lazyload("*"),
+                joinedload(Cotizacion.cliente),
+                joinedload(Cotizacion.vendedor)
+            )
+            .where(
+                Cotizacion.id_cotizacion
+                == id_cotizacion
+            )
+        )
+        .scalar_one_or_none()
     )
 
-    cliente = db.session.get(
-        Cliente,
-        cotizacion.id_cliente
-    )
+    if cotizacion is None:
+        abort(404)
 
-    vendedor = db.session.get(
-        Usuario,
-        cotizacion.id_vendedor
-    )
+    cliente = cotizacion.cliente
+
+    vendedor = cotizacion.vendedor
 
     detalles = (
         db.session.execute(
             db.select(
                 DetalleCotizacion
+            )
+            .options(
+                lazyload("*")
             )
             .where(
                 DetalleCotizacion.id_cotizacion
@@ -2556,6 +2618,12 @@ def detalle(
             cotizacion.subtotal
             or 0
         )
+    )
+
+    current_app.logger.info(
+        "PREPARACION DETALLE COTIZACION %s: %.2f segundos",
+        cotizacion.numero_cotizacion,
+        perf_counter() - inicio_detalle
     )
 
     return render_template(
@@ -2611,15 +2679,27 @@ def enviar_cotizacion_correo(
     id_cotizacion
 ):
 
-    cotizacion = db.get_or_404(
-        Cotizacion,
-        id_cotizacion
+    cotizacion = (
+        db.session.execute(
+            db.select(
+                Cotizacion
+            )
+            .options(
+                lazyload("*"),
+                joinedload(Cotizacion.cliente)
+            )
+            .where(
+                Cotizacion.id_cotizacion
+                == id_cotizacion
+            )
+        )
+        .scalar_one_or_none()
     )
 
-    cliente = db.session.get(
-        Cliente,
-        cotizacion.id_cliente
-    )
+    if cotizacion is None:
+        abort(404)
+
+    cliente = cotizacion.cliente
 
     if not cliente.correo:
 
@@ -2684,11 +2764,23 @@ def enviar_cotizacion_correo(
         .scalar_one()
     )
 
+    inicio_pdf = perf_counter()
+
+    inicio_envio = None
+
     try:
 
         pdf = generar_pdf_cotizacion(
             cotizacion.id_cotizacion
         )
+
+        current_app.logger.info(
+            "GENERACION PDF COTIZACION %s: %.2f segundos",
+            cotizacion.numero_cotizacion,
+            perf_counter() - inicio_pdf
+        )
+
+        inicio_envio = perf_counter()
 
         enviar_correo(
             destinatario=(
@@ -2708,7 +2800,20 @@ def enviar_cotizacion_correo(
             )
         )
 
+        current_app.logger.info(
+            "ENVIO CORREO COTIZACION %s: %.2f segundos",
+            cotizacion.numero_cotizacion,
+            perf_counter() - inicio_envio
+        )
+
     except ErrorCorreo as error:
+
+        if inicio_envio is not None:
+            current_app.logger.warning(
+                "ENVIO CORREO COTIZACION %s FALLO EN %.2f segundos",
+                cotizacion.numero_cotizacion,
+                perf_counter() - inicio_envio
+            )
 
         try:
 
@@ -2806,9 +2911,10 @@ def enviar_cotizacion_correo(
 
     except Exception as error:
 
-        print(
-            "ERROR PREPARANDO PDF:",
-            error
+        current_app.logger.exception(
+            "ERROR PREPARANDO PDF COTIZACION %s TRAS %.2f segundos",
+            cotizacion.numero_cotizacion,
+            perf_counter() - inicio_pdf
         )
 
         flash(
