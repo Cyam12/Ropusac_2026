@@ -1,4 +1,3 @@
-import hmac
 import smtplib
 import requests
 
@@ -58,11 +57,7 @@ def enviar_correo_apps_script(
         "asunto": asunto,
         "cuerpo": cuerpo,
         "nombre_archivo": nombre_archivo or "documento.pdf",
-        "archivo_base64": (
-            archivo.hex()
-            if False
-            else None
-        )
+        "archivo_base64": None
     }
 
     if archivo:
