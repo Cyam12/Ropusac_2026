@@ -27,6 +27,11 @@ from reportlab.platypus import (
     TableStyle
 )
 
+from sqlalchemy.orm import (
+    joinedload,
+    lazyload
+)
+
 from app.extensiones import db
 
 from app.modelos import (
@@ -111,9 +116,22 @@ def generar_pdf_cotizacion(
     id_cotizacion
 ):
 
-    cotizacion = db.session.get(
-        Cotizacion,
-        id_cotizacion
+    cotizacion = (
+        db.session.execute(
+            db.select(
+                Cotizacion
+            )
+            .options(
+                lazyload("*"),
+                joinedload(Cotizacion.cliente),
+                joinedload(Cotizacion.vendedor)
+            )
+            .where(
+                Cotizacion.id_cotizacion
+                == id_cotizacion
+            )
+        )
+        .scalar_one_or_none()
     )
 
     if cotizacion is None:
@@ -122,20 +140,17 @@ def generar_pdf_cotizacion(
             "La cotización no existe."
         )
 
-    cliente = db.session.get(
-        Cliente,
-        cotizacion.id_cliente
-    )
+    cliente = cotizacion.cliente
 
-    vendedor = db.session.get(
-        Usuario,
-        cotizacion.id_vendedor
-    )
+    vendedor = cotizacion.vendedor
 
     detalles = (
         db.session.execute(
             db.select(
                 DetalleCotizacion
+            )
+            .options(
+                lazyload("*")
             )
             .where(
                 DetalleCotizacion.id_cotizacion
